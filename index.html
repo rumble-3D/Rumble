@@ -135,6 +135,7 @@ textarea{font:600 12px monospace;height:74px;text-align:left;resize:none}
   <div id="bottom">
     <div id="stealth"></div>
     <div id="abil"><span id="aSuper">Super [F]</span><span id="aDash">Stoß [Shift]</span><span id="aNade">Granate [Q]</span><span id="aUse">Turret [E]</span><span>Ducken [C]</span></div>
+    <div id="cubeInfo" style="display:none;position:absolute;left:50%;bottom:92px;transform:translateX(-50%);font:700 14px system-ui,sans-serif;color:#d9ff7a;text-shadow:0 1px 3px #000;background:rgba(10,16,32,.55);border:1px solid #5ccf00;border-radius:999px;padding:3px 12px;pointer-events:none;white-space:nowrap"></div>
     <div id="hpWrap"><div class="bar"><i id="hp"></i></div><div id="hpT"></div></div>
     <div id="superWrap"><div id="superBar"><i id="superFill"></i></div></div>
     <div id="ammo"></div>
@@ -639,6 +640,7 @@ function shotSound(ci, v){
 let grid, solids=[], hazards=[], pickups=[], fighters=[], bullets=[], nades=[], effects=[], boxes=[], cubes=[], barrels=[], jumpPads=[], turrets=[], drinks=[], doors=[], player=null, mapDef, lastSolid=null;
 let zone=null, miniBg=null, crateTex=null, uid=0, lobbyPreviewModel=null;
 let chaosTimer=12, activeEvent=null, eventEnd=0;
+let buildingsList=[], camInsideB=null;
 const timeU={value:0}, meU={value:new THREE.Vector3(999,0,999)};
 const toW = i => (i+.5)*CS - HALF;
 const toG = v => Math.max(0, Math.min(N-1, Math.floor((v+HALF)/CS)));
@@ -735,6 +737,7 @@ function applyRealisticEnv(sc){
 }
 
 const GLTF_ASSETS = {
+  chars: ['./models/char_mira.glb','./models/char_brocken.glb','./models/char_vega.glb','./models/char_pip.glb'],   // Mira, Brocken, Vega, Pip (eigene Körper)
   soldier: './models/soldier.glb',                                      // dein Soldier (liegt im Repository)
   soldierWeb: 'https://threejs.org/examples/models/gltf/Soldier.glb',   // Notnagel aus dem Internet
   mira: './models/mira.glb',
@@ -758,7 +761,7 @@ function candidateGLTFUrls(assetOrUrl){
   const base = assetOrUrl.replace(/^\.\/models\//, '').replace(/^\.\//, '');
   return [`./models/${base}`, `./${base}`];
 }
-const BUILD_ID = 'Version 14.12.-D';
+const BUILD_ID = 'Version 18.12.-A';
 const modelState = {soldier:'', weapon:'', fallback:''};
 function setModelStatus(key, text){
   modelState[key] = text;
@@ -1126,6 +1129,7 @@ function buildWorld(seed=1){
     if (im) im.receiveShadow = true;
   }
   // 2-Stockwerk-Dach / Obergeschoss-Plattform & Treppenaufgang an jedem Gebäude
+  buildingsList=[]; camInsideB=null;
   for (const [bx,bz] of (mapDef.buildings||[])){
     if (bx<2||bz<2||bx+7>=N-2||bz+5>=N-2) continue;
     const x0 = toW(bx) - CS/2, x1 = toW(bx+5) + CS/2;
@@ -1147,7 +1151,9 @@ function buildWorld(seed=1){
     const fan = new THREE.Mesh(new THREE.CylinderGeometry(0.42,0.42,0.08,16), new THREE.MeshStandardMaterial({color:0x1e293b, roughness:0.3, metalness:0.8}));
     fan.position.set(cx - w*0.24, roofY+1.11, cz - d*0.22);
     scene.add(railF, railB, railL, hvac, fan);
-    solids.push({x0, x1, z0, z1, y0:roofY-0.18, h:roofY+0.18, roof:true});   // Platte: blockiert nur Strahlen/Landungen, nicht das Hineinlaufen
+    const bld={x0, x1, z0, z1, hide:[roofMesh, railF, railB, railL, hvac, fan], roofVisible:true};
+    buildingsList.push(bld);
+    solids.push({x0, x1, z0, z1, y0:roofY-0.18, h:roofY+0.18, roof:true, bld});   // Platte: blockiert nur Strahlen/Landungen, nicht das Hineinlaufen
 
     // Realistische Fensterrahmen mit getöntem Glas an den Hausfassaden
     const glassMat = new THREE.MeshStandardMaterial({color:0x0f172a, emissive:0x1e3a5f, emissiveIntensity:0.35, roughness:0.12, metalness:0.9});
@@ -1178,6 +1184,10 @@ function buildWorld(seed=1){
     const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.1, 0.45), new THREE.MeshStandardMaterial({color:0xffffff, emissive:0xfef08a, emissiveIntensity:1.1}));
     lamp.position.set(cx, 3.25, cz);
     scene.add(table, leg1, leg2, lamp);
+    bld.hide.push(lamp);
+    // Tisch ist ein echtes Hindernis (Deckung); Bots umgehen die Zelle
+    { const tx=x0+CS*1.6, tz=z0+CS*3.8; solids.push({x0:tx-1.05, x1:tx+1.05, z0:tz-0.55, z1:tz+0.55, h:0.99, furniture:true});
+      if (grid[bz+3] && grid[bz+3][bx+1]==='f') grid[bz+3][bx+1]='c'; }
     // Treppe außen an der Ostseite des Hauses (von 0 bis 3.5m in 12 Stufen)
     const stairX0 = x1, stairX1 = x1 + CS*1.2;
     for (let st=0; st<12; st++){
@@ -1370,10 +1380,11 @@ function addDestructibleCrate(cx, cz){
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(CS*.82, 1.25, CS*.82), toon(mapDef.crate,{map:crateTex}));
   mesh.position.set(cx, .625, cz); mesh.castShadow = true; mesh.receiveShadow = true;
   scene.add(mesh);
-  const b = {id, x:cx, z:cz, hp:65, mesh, shake:0, cover:true};
+  const b = {id, x:cx, z:cz, hp:CRATE_HP, maxHp:CRATE_HP, mesh, shake:0, cover:true};
   b.solid = {x0:cx-CS*.41, x1:cx+CS*.41, z0:cz-CS*.41, z1:cz+CS*.41, h:1.25, box:b};
   solids.push(b.solid);
   boxes.push(b);
+  makeBoxBar(b, 1.9);
 }
 
 /* Interaktive Welt-Objekte: Explosive Fässer, Jump-Pads & bemannte Turrets */
@@ -1394,7 +1405,7 @@ function spawnInteractiveProps(seed){
     const g=new THREE.Group();
     const base=new THREE.Mesh(new THREE.CylinderGeometry(.65,.85,.5,14), toon(0x374151));
     base.position.y=.25; g.add(base);
-    const head=new THREE.Group(); head.position.y=.55;
+    const head=new THREE.Group(); head.position.y=.55; head.rotation.order='YXZ';   // erst drehen (Yaw), dann neigen (Pitch) – sonst kippt der Turm seitlich
     // Schützensitz (feste Sitzschale, Rückenlehne & Schutzschild) am drehenden Turm montiert
     const seatBase=new THREE.Mesh(new THREE.BoxGeometry(.64,.14,.56), toon(0x1f2937));
     seatBase.position.set(0,.42,-.55);
@@ -1476,6 +1487,29 @@ function limb(parent, a, b, r, mat){
   const m=part(parent, new THREE.CapsuleGeometry(r,len,4,8), mat, 0,0,0);
   m.position.copy(A).add(B).multiplyScalar(.5); m.quaternion.setFromUnitVectors(Y,d.normalize()); return m;
 }
+const recolorCache=new Map();
+function recolorTexture(tex, hex, amount, key){      // färbt die Textur über ihre Helligkeit in der Skin-Farbe um (Details bleiben erhalten)
+  if (recolorCache.has(key)) return recolorCache.get(key);
+  const img=tex.image; const w=img.width||img.naturalWidth, h=img.height||img.naturalHeight;
+  if (!w||!h) return tex;
+  const cv=document.createElement('canvas'); cv.width=w; cv.height=h;
+  const cx=cv.getContext('2d',{willReadFrequently:true}); cx.drawImage(img,0,0,w,h);
+  const d=cx.getImageData(0,0,w,h), a=d.data;
+  let sum=0,n=0; for(let i=0;i<a.length;i+=64){ sum+=0.299*a[i]+0.587*a[i+1]+0.114*a[i+2]; n++; }
+  const mean=Math.max(20,sum/n)/255, gain=Math.min(3.2,0.5/mean);
+  const tr=((hex>>16)&255), tg=((hex>>8)&255), tb=(hex&255), k=1-amount;
+  for(let i=0;i<a.length;i+=4){
+    const L=Math.min(1.25,(0.299*a[i]+0.587*a[i+1]+0.114*a[i+2])/255*gain)*1.5;
+    a[i]  =a[i]  *k+Math.min(255,tr*L)*amount;
+    a[i+1]=a[i+1]*k+Math.min(255,tg*L)*amount;
+    a[i+2]=a[i+2]*k+Math.min(255,tb*L)*amount;
+  }
+  cx.putImageData(d,0,0);
+  const t=new THREE.CanvasTexture(cv); t.flipY=tex.flipY; t.colorSpace=tex.colorSpace; t.wrapS=tex.wrapS; t.wrapT=tex.wrapT; t.anisotropy=tex.anisotropy||1;
+  recolorCache.set(key,t); return t;
+}
+const CHAR_NAMES=['Mira','Brocken','Vega','Pip'];
+const CHAR_STD_RECOLOR=[0,0.8,0,0];      // Standard-Skin: Brocken (graue Rüstung) wird grün eingefärbt, die anderen behalten ihre Original-Farben
 function buildModel(ci, teamColor, skinIdx=0){
   const c=CHARS[ci], sk=c.skins[skinIdx]||c.skins[0];
   const id = ci*10 + skinIdx;
@@ -1744,7 +1778,7 @@ function buildModel(ci, teamColor, skinIdx=0){
   // ---------- Realistischer Körper (Soldier.glb) + Skin-Teile + Waffe in beiden Händen ----------
   const WANT_SOLDIER = !/[?&]figur=eigen/.test(location.search);       // ?figur=eigen erzwingt die Code-Figur
   let solRoot=null, solMixer=null, solActs=null, solYaw=PI; const solB={};
-  let solDead=false, prevHurt=99, hitT=0, fireHold=0, throwing=false;
+  let solDead=false, prevHurt=99, hitT=0, fireHold=0, throwing=false, solAirK=0;
   const _p1=new THREE.Vector3(), _p2=new THREE.Vector3(), _p3=new THREE.Vector3(), _p4=new THREE.Vector3(), _q1=new THREE.Quaternion(), _q2=new THREE.Quaternion(), _q3=new THREE.Quaternion();
   const aimBone=(bone,child,target)=>{      // dreht einen Knochen so, dass sein Kind-Knochen auf das Ziel zeigt (unabhängig von Knochen-Achsen)
     bone.updateWorldMatrix(true,false); child.updateWorldMatrix(true,false);
@@ -1776,7 +1810,23 @@ function buildModel(ci, teamColor, skinIdx=0){
     if (rightIsR){ solveArm(solB.rArm,solB.rFore,solB.rHand,gR,-1); solveArm(solB.lArm,solB.lFore,solB.lHand,gL,1); }
     else        { solveArm(solB.lArm,solB.lFore,solB.lHand,gR,-1); solveArm(solB.rArm,solB.rFore,solB.rHand,gL,1); }
   };
-  const useSoldier=(sc,anims)=>{
+  const _qa=new THREE.Quaternion();
+  const legPose=(up,leg,foot,kneeDir,footDir,k)=>{     // Bein in Sprungpose: Oberschenkel -> Knie, Unterschenkel -> Fuß, weich eingeblendet
+    if (!up||!leg||!foot) return;
+    up.updateWorldMatrix(true,false); up.getWorldPosition(_p1); const hip=_p1.clone();
+    const knee=hip.clone().add(kneeDir);
+    _qa.copy(up.quaternion); aimBone(up,leg,knee); _q3.copy(up.quaternion); up.quaternion.copy(_qa).slerp(_q3,k); up.updateMatrixWorld(true);
+    leg.getWorldPosition(_p2); const kneeNow=_p2.clone();
+    _qa.copy(leg.quaternion); aimBone(leg,foot,kneeNow.add(footDir)); _q3.copy(leg.quaternion); leg.quaternion.copy(_qa).slerp(_q3,k); leg.updateMatrixWorld(true);
+  };
+  const jumpPose=(k)=>{
+    torso.getWorldQuaternion(_q1);
+    const fwd=new THREE.Vector3(0,0,1).applyQuaternion(_q1), dn=new THREE.Vector3(0,-1,0);
+    // (links vorn angewinkelt, rechts nach hinten gestreckt)
+    legPose(solB.lUp,solB.lLeg,solB.lFoot, fwd.clone().multiplyScalar(0.30).addScaledVector(dn,0.20), fwd.clone().multiplyScalar(-0.18).addScaledVector(dn,0.36), k);
+    legPose(solB.rUp,solB.rLeg,solB.rFoot, fwd.clone().multiplyScalar(-0.06).addScaledVector(dn,0.40), fwd.clone().multiplyScalar(-0.30).addScaledVector(dn,0.30), k);
+  };
+  const useSoldier=(sc,anims,isChar=false)=>{
     try{
       sc.updateMatrixWorld(true);
       sc.traverse(o=>{                                   // Knochen einsammeln
@@ -1785,13 +1835,13 @@ function buildModel(ci, teamColor, skinIdx=0){
         if (/RightArm$/i.test(n)) solB.rArm=o; else if (/RightForeArm$/i.test(n)) solB.rFore=o; else if (/RightHand$/i.test(n)) solB.rHand=o;
         else if (/LeftArm$/i.test(n)) solB.lArm=o; else if (/LeftForeArm$/i.test(n)) solB.lFore=o; else if (/LeftHand$/i.test(n)) solB.lHand=o;
         else if (/Head$/i.test(n)) solB.head=o; else if (/Spine2$/i.test(n)) solB.spine=o; else if (/Spine1$/i.test(n)) { if(!solB.spine1) solB.spine1=o; }
-        else if (/Hips$/i.test(n)) solB.hips=o; else if (/LeftFoot$/i.test(n)) solB.lFoot=o; else if (/LeftToe_End$/i.test(n)) solB.lToeEnd=o; else if (/LeftToeBase$/i.test(n)) solB.lToeBase=o;
+        else if (/Hips$/i.test(n)) solB.hips=o; else if (/LeftUpLeg$/i.test(n)) solB.lUp=o; else if (/RightUpLeg$/i.test(n)) solB.rUp=o; else if (/LeftLeg$/i.test(n)) solB.lLeg=o; else if (/RightLeg$/i.test(n)) solB.rLeg=o; else if (/RightFoot$/i.test(n)) solB.rFoot=o; else if (/LeftFoot$/i.test(n)) solB.lFoot=o; else if (/LeftToe_End$/i.test(n)) solB.lToeEnd=o; else if (/LeftToeBase$/i.test(n)) solB.lToeBase=o;
       });
       // Blickrichtung automatisch: vom Fußgelenk zur Zehenspitze (Standard: wie der three.js-Soldier, also gedreht)
       let yaw=PI; const toe=solB.lToeEnd||solB.lToeBase;
       if (solB.lFoot && toe){ solB.lFoot.getWorldPosition(_p1); toe.getWorldPosition(_p2); const dx=_p2.x-_p1.x, dz=_p2.z-_p1.z; if (Math.hypot(dx,dz)>0.01) yaw=-Math.atan2(dx,dz); }
       solYaw=yaw; sc.rotation.y=yaw; sc.updateMatrixWorld(true);
-      const box=new THREE.Box3().setFromObject(sc), curH=box.max.y-box.min.y, norm=curH>0.1?1.8/curH:1, bw=ci===1?1.1:(ci===3?0.94:1);
+      const box=new THREE.Box3().setFromObject(sc), curH=box.max.y-box.min.y, norm=curH>0.1?1.8/curH:1, bw=isChar?1:(ci===1?1.1:(ci===3?0.94:1));
       sc.scale.set(norm*bw,norm,norm*bw); sc.position.y=-box.min.y*norm;
       const tint=new THREE.Color(sk.body);
       sc.traverse(o=>{
@@ -1801,7 +1851,12 @@ function buildModel(ci, teamColor, skinIdx=0){
         const mat=o.material.clone();
         if (!/visor/i.test((o.name||'')+' '+(mat.name||''))){
           mat.transparent=false; mat.opacity=1; mat.depthWrite=true;
-          if (mat.color && !/polySurface186/i.test(o.name||'')) mat.color.lerp(tint,0.35);   // Gesicht bleibt natürlich
+          const nm=(o.name||'')+' '+(mat.name||'');
+          if (isChar){
+            // eigene Körper: Textur über die Helligkeit in der Skin-Farbe neu einfärben (Gesicht/Haut bleiben natürlich)
+            const amt = skinIdx===0 ? CHAR_STD_RECOLOR[ci] : 0.7;
+            if (amt>0 && mat.map && !/face|skin|eye/i.test(nm)) mat.map=recolorTexture(mat.map, sk.body, amt, ci+'-'+skinIdx+'-'+(mat.map.uuid));
+          } else if (mat.color && !/polySurface186/i.test(o.name||'')) mat.color.lerp(tint,0.35);   // Gesicht bleibt natürlich
           if (metalSuit){ mat.metalness=0.6; mat.roughness=0.35; }
           matList.push(mat);
         }
@@ -1834,13 +1889,13 @@ function buildModel(ci, teamColor, skinIdx=0){
       }
       solRoot=sc;
       const armsOk = solB.rArm&&solB.rFore&&solB.rHand&&solB.lArm&&solB.lFore&&solB.lHand;
-      setModelStatus('soldier','Charakter: Soldier + Skin-Teile' + (armsOk?' · Hände an Waffe':' · (Arm-Knochen nicht gefunden)'));
+      setModelStatus('soldier','Charakter: ' + (isChar?CHAR_NAMES[ci]:'Soldier') + ' + Skin-Teile' + (armsOk?' · Hände an Waffe':' · (Arm-Knochen nicht gefunden)'));
     }catch(e){
       console.error('Soldier konnte nicht eingebaut werden', e); setModelStatus('soldier','Soldier-Fehler: '+(e&&e.message)+' → Code-Figur');
       body.remove(sc); solRoot=null; legs.visible=true; arms.visible=true; face.visible=true;
     }
   };
-  if (WANT_SOLDIER) loadExternalGLTF(GLTF_ASSETS.soldier, useSoldier, ()=>loadExternalGLTF(GLTF_ASSETS.soldierWeb, useSoldier, why=>setModelStatus('soldier','soldier.glb fehlt / nicht ladbar ('+why+') → Code-Figur')));
+  if (WANT_SOLDIER) loadExternalGLTF(GLTF_ASSETS.chars[ci], (sc,a)=>useSoldier(sc,a,true), ()=>loadExternalGLTF(GLTF_ASSETS.soldier, (sc,a)=>useSoldier(sc,a,false), ()=>loadExternalGLTF(GLTF_ASSETS.soldierWeb, (sc,a)=>useSoldier(sc,a,false), why=>setModelStatus('soldier',CHAR_NAMES[ci]+'-Modell fehlt / nicht ladbar ('+why+') → Code-Figur'))));
   if (!WANT_SOLDIER && !modelState.soldier) setModelStatus('soldier', 'Charaktere: eigene Code-Modelle');
 
   const shield=new THREE.Mesh(new THREE.SphereGeometry(1.15,24,18), shieldMaterial()); shield.position.y=1.05; root.add(shield);
@@ -1850,7 +1905,7 @@ function buildModel(ci, teamColor, skinIdx=0){
   return {
     root, body, legs, torso, head, headY:HEAD_Y, aim, gun, arms, flash, shield, ring, L, R,
     mats:matList,
-    updateGLTF(dt, speed, crouchK, dirSign=1, st=null){
+    updateGLTF(dt, speed, crouchK, dirSign=1, st=null, air=false){
       if (!solRoot) return;
       if (solDead){ solDead=false; if (solActs && solActs.die) solActs.die.stop(); gun.visible=true; }   // wieder am Leben (Respawn)
       let throwW=0, hitW=0, fireW=0;
@@ -1868,14 +1923,17 @@ function buildModel(ci, teamColor, skinIdx=0){
         throwing=wantThrow; gun.visible=!throwing;
         if (throwing) throwW=Math.min(1,st.throwT/0.25);
         const wHit=hitW*(1-throwW), wFire=fireW*(1-throwW)*(1-hitW), wBase=Math.max(0,1-throwW-wHit-wFire);
+        solAirK += ((air?1:0)-solAirK)*Math.min(1,dt*14);
         let wRun, wWalk=0;
         if (A.walk){ wRun=Math.min(1,Math.max(0,(speed-2.5)/3)); wWalk=Math.min(1,speed/1.5)*(1-wRun); } else wRun=Math.min(1,speed/4.5);
+        wRun*=(1-solAirK); wWalk*=(1-solAirK);      // in der Luft nicht weiterlaufen
         A.run.setEffectiveWeight(wRun*wBase); if (A.walk) A.walk.setEffectiveWeight(wWalk*wBase); A.idle.setEffectiveWeight(Math.max(0.0001,(1-wRun-wWalk)*wBase));
         if (A.hit) A.hit.setEffectiveWeight(wHit); if (A.fire) A.fire.setEffectiveWeight(wFire); if (A.thr) A.thr.setEffectiveWeight(throwW);
         A.run.timeScale=dirSign*Math.max(0.7,Math.min(1.5,speed/6)); if (A.walk) A.walk.timeScale=dirSign;
         solMixer.update(dt);
       }
       solRoot.rotation.y=solYaw+legs.rotation.y*0.6;
+      if (solAirK>0.02) jumpPose(solAirK);
       if (!throwing && throwW<0.05 && solB.rArm&&solB.rFore&&solB.rHand&&solB.lArm&&solB.lFore&&solB.lHand) holdWeapon();
     },
     deathAnim(dt){          // true = Sterbe-Animation übernimmt (Körper wird nicht mehr gekippt)
@@ -1968,6 +2026,16 @@ function spawn(f){
 
 /* ================= Physik (inkl. Treppenstufen & Plattformen) ================= */
 const R = .55;
+function unclip(f){          // Notbremse: steckt die Figur in einem Block, wird sie zur nächsten freien Zelle gesetzt
+  if (f.onTurret) return;
+  for (const b of solids){
+    if (b.roof || b.door) continue;
+    if (f.pos.y + 0.42 >= b.h) continue;
+    if (f.pos.x>b.x0 && f.pos.x<b.x1 && f.pos.z>b.z0 && f.pos.z<b.z1){
+      const [gx,gz]=nearestFree(toG(f.pos.x),toG(f.pos.z)); f.pos.x=toW(gx); f.pos.z=toW(gz); f.vel.x=f.vel.z=0; return;
+    }
+  }
+}
 function moveCircle(f, dx, dz){
   const steps = Math.ceil(Math.max(Math.abs(dx),Math.abs(dz))/.2)||1;
   for (let s=0;s<steps;s++){
@@ -2126,7 +2194,8 @@ function announce(t){ addFeed(t); emit(['feed',t]); }
 function muzzlePos(f){
   if (f.onTurret){
     const tu = f.onTurret;
-    return new THREE.Vector3(tu.x + Math.sin(tu.yaw)*1.4, tu.y + 1.1 + Math.sin(tu.pitch)*1.2, tu.z + Math.cos(tu.yaw)*1.4);
+    const cp=Math.cos(tu.pitch), sp=Math.sin(tu.pitch), zl=1.4*cp-0.88*sp, yl=0.88*cp+1.4*sp;   // Laufmündung (lokal 0|0.88|1.4) um die Neigung gedreht
+    return new THREE.Vector3(tu.x + Math.sin(tu.yaw)*zl, tu.y + 0.55 + yl, tu.z + Math.cos(tu.yaw)*zl);
   }
   const s=f.c.scale, sx=Math.sin(f.yaw), cz=Math.cos(f.yaw), h=(f.crouch?.95:1.45)*s;
   const p=new THREE.Vector3(f.pos.x - cz*.2*s + sx*1.0, f.pos.y+h, f.pos.z + sx*.2*s + cz*1.0);
@@ -2443,18 +2512,29 @@ function pickBoxCells(){
   }
   return out;
 }
+const BOX_HP=320, CRATE_HP=170;
+function makeBoxBar(b, yTop){
+  const g=new THREE.Group();
+  const back=new THREE.Mesh(new THREE.PlaneGeometry(1.8,.24), new THREE.MeshBasicMaterial({color:0x0b1220, transparent:true, opacity:.85, depthTest:false}));
+  const fill=new THREE.Mesh(new THREE.PlaneGeometry(1.68,.14), new THREE.MeshBasicMaterial({color:0x4ade80, depthTest:false}));
+  back.renderOrder=998; fill.renderOrder=999; fill.position.z=.002; g.add(back, fill);
+  g.position.set(b.x, yTop, b.z); g.visible=false; scene.add(g);
+  b.bar={g, fill};
+}
 function addBox(id,gx,gz){
   const x=toW(gx), z=toW(gz), gy=grid[gz][gx]==='p'?1.8:0;
   const mesh=new THREE.Mesh(new THREE.BoxGeometry(2.3,1.25,2.3), toon(0x5fd63c,{map:crateTex, emissive:0x1d5a10}));
   mesh.position.set(x,gy+.625,z); mesh.castShadow=true; scene.add(mesh);
   const gem=new THREE.Mesh(new THREE.OctahedronGeometry(.35), new THREE.MeshBasicMaterial({color:0xaaff44})); gem.position.y=1.1; mesh.add(gem);
-  const b={id,gx,gz,x,y:gy,z,hp:100,mesh,shake:0,cover:false};
+  const b={id,gx,gz,x,y:gy,z,hp:BOX_HP,maxHp:BOX_HP,mesh,shake:0,cover:false};
   b.solid={x0:x-1.15,x1:x+1.15,z0:z-1.15,z1:z+1.15,h:gy+1.25,box:b};
   solids.push(b.solid); boxes.push(b);
+  makeBoxBar(b, gy+2.0);
 }
 function breakBox(b){
   if (!boxes.includes(b)) return;
   scene.remove(b.mesh); b.mesh.traverse(o=>{ o.geometry?.dispose(); o.material?.dispose(); });
+  if (b.bar){ scene.remove(b.bar.g); b.bar.g.traverse(o=>{ o.geometry?.dispose(); o.material?.dispose(); }); b.bar=null; }
   const si = solids.indexOf(b.solid); if (si>=0) solids.splice(si,1);
   boxes.splice(boxes.indexOf(b),1);
   if (b.gx!==undefined && grid[b.gz][b.gx]==='b') grid[b.gz][b.gx]='.';
@@ -2463,6 +2543,7 @@ function breakBox(b){
 function damageBox(b, amount){
   if (!boxes.includes(b)||!running) return;
   b.hp-=amount; b.shake=.15;
+  emit(['boxHp',b.id,Math.max(0,Math.round(b.hp))]);
   if (b.hp<=0){
     const wasPowerBox = !b.cover;
     breakBox(b);
@@ -2513,10 +2594,10 @@ let meteorTick = 0;
 function updateChaos(dt){
   const auth = net.role !== 'client';
   if (!auth) return;
-  if (mode()==='chaos' || ((mode()==='solo'||mode()==='duo') && clock>30)){
+  if (mode()==='chaos'){            // Zufalls-Events gibt es nur im Chaos-Modus (nicht im Showdown)
     chaosTimer -= dt;
     if (chaosTimer <= 0){
-      chaosTimer = mode()==='chaos' ? 15 : 26;
+      chaosTimer = 15;
       triggerChaosEvent();
     }
   }
@@ -2864,6 +2945,7 @@ function camRay(o,d,max){
   let t=max;
   for (const b of solids){
     if (b.door && b.door.open) continue;   // offene Tür darf die Kamera nicht heranziehen
+    if (b.roof && camInsideB && b.bld===camInsideB) continue;   // Decke des eigenen Hauses stört die Kamera nicht
     const top = b.wall ? 99 : b.h + 0.2;
     t=Math.min(t, rayBox(o,d,{x0:b.x0-.25,x1:b.x1+.25,z0:b.z0-.25,z1:b.z1+.25,y0:b.y0||0,h:top}));
   }
@@ -2876,6 +2958,9 @@ function viewTarget(){
 }
 function updateCamera(){
   const p=viewTarget(), c=Math.cos(camPitch);
+  camInsideB=null;
+  if (p.pos.y<3.0) for (const b of buildingsList){ if (p.pos.x>b.x0 && p.pos.x<b.x1 && p.pos.z>b.z0 && p.pos.z<b.z1){ camInsideB=b; break; } }
+  for (const b of buildingsList){ const vis=(b!==camInsideB); if (b.roofVisible!==vis){ b.roofVisible=vis; for (const m of b.hide) m.visible=vis; } }   // Dach weg, solange man drin steht
   _dir.set(Math.sin(camYaw)*c, Math.sin(camPitch), Math.cos(camYaw)*c);
   _piv.set(p.pos.x, p.pos.y+2.75-.8*p.crouchK, p.pos.z);
   const side=new THREE.Vector3(-Math.cos(camYaw),0,Math.sin(camYaw));
@@ -3083,6 +3168,7 @@ function updateFighter(f, dt){
     const acc=Math.min(1, dt*(grounded ? 14 : 5.5));
     f.vel.x+=(f.wish.x*sp-f.vel.x)*acc; f.vel.z+=(f.wish.z*sp-f.vel.z)*acc;
     moveCircle(f,(f.vel.x+f.push.x)*dt,(f.vel.z+f.push.z)*dt);
+    unclip(f);
     f.push.multiplyScalar(Math.exp(-dt*(grounded ? 10 : 4.5)));
     const gAfter=groundAt(f.pos), grav = activeEvent==='lowg' ? 14 : 26;
     if (f.pos.y>gAfter || f.vel.y>0){ f.vel.y-=grav*dt; f.pos.y+=f.vel.y*dt; }
@@ -3153,7 +3239,8 @@ function updateFighter(f, dt){
   // Rückstoß: Waffe und Arme wandern gemeinsam leicht zurück, damit die Hände an der Waffe bleiben
   m.gun.position.z=-f.recoil*.05; m.gun.position.y=f.recoil*.012;
   if (m.arms){ m.arms.position.z=-f.recoil*.05; m.arms.position.y=f.recoil*.012; }
-  if (m.updateGLTF) m.updateGLTF(dt, speed, k, dirSign, f);
+  if (m.updateGLTF) m.updateGLTF(dt, speed, k, dirSign, f, air);
+  if (f.onTurret) m.gun.visible=false;      // am Turret hält man keine eigene Waffe
   m.flash.visible=f.flashT>0;
   if (m.flash.visible){
     const fs = 0.85 + Math.random()*0.65;
@@ -3181,6 +3268,16 @@ function updateItems(dt){
     if (auth && p.t>0){ p.t-=dt; if (p.t<=0){ p.mesh.visible=true; emit(['pack',i,1]); } }
     p.mesh.rotation.y+=dt*2; p.mesh.position.y=p.y+Math.sin(timeU.value*3)*.15;
   });
+  for (const b of boxes){
+    if (!b.bar) continue;
+    const ratio=Math.max(0,Math.min(1,b.hp/(b.maxHp||100)));
+    const near=Math.hypot(b.x-camera.position.x,b.z-camera.position.z)<42;
+    b.bar.g.visible = near && (!b.cover || ratio<0.999);       // Power-Kisten immer, Deckungs-Kisten sobald beschädigt
+    if (!b.bar.g.visible) continue;
+    b.bar.g.quaternion.copy(camera.quaternion);
+    b.bar.fill.scale.x=Math.max(0.001,ratio); b.bar.fill.position.x=-(1-ratio)*0.84;
+    b.bar.fill.material.color.setHex(ratio>.5?0x4ade80:(ratio>.25?0xfacc15:0xef4444));
+  }
   for (const c of cubes){ c.mesh.rotation.y+=dt*2.5; c.mesh.rotation.x+=dt; c.mesh.position.y=(c.y||0)+.8+Math.sin(timeU.value*4+c.id)*.15; }
   for (const b of boxes){ b.shake=Math.max(0,b.shake-dt); b.mesh.scale.setScalar(1+b.shake*.5); }
   for (let i=drinks.length-1;i>=0;i--){
@@ -3277,6 +3374,7 @@ function updateHud(dt){
   else if (md==='ffa' || md==='chaos'){ $('sA').textContent='Du '+p.kills; $('sB').textContent='Bester '+Math.max(0,...fighters.filter(f=>!f.isPlayer).map(f=>f.kills)); }
   else if (md==='solo'){ $('sA').textContent='Übrig '+fighters.filter(f=>!f.out).length; $('sB').textContent='⬢ '+p.cubes; }
   else { $('sA').textContent='Teams '+new Set(fighters.filter(f=>!f.out).map(f=>f.team)).size; $('sB').textContent='⬢ '+p.cubes; }
+  { const ci=$('cubeInfo'); if (ci){ if (md==='solo'||md==='duo'){ ci.style.display='block'; ci.textContent='⬢ '+p.cubes+'/12 Power-Würfel · +'+(p.cubes*10)+'% Leben · +'+(p.cubes*8)+'% Schaden'; } else ci.style.display='none'; } }
   const t=(md==='duo'||md==='solo')?Math.floor(clock):Math.max(0,Math.ceil(clock)); $('clock').textContent=fmtTime(t);
   let msg='';
   if (p.out) msg='Ausgeschieden – du schaust zu';
@@ -3852,6 +3950,7 @@ function netEvent(e){
     case 'nade': addNade(e[1], fighters[e[2]], V(e[3]), null, 9); break;
     case 'boom': { const n=nades.find(n=>n.id===e[1]); if (n) removeNade(n); boom(new THREE.Vector3(e[2],e[3],e[4])); break; }
     case 'boxGone': { const b=boxes.find(b=>b.id===e[1]); if (b) breakBox(b); break; }
+    case 'boxHp': { const b=boxes.find(b=>b.id===e[1]); if (b) b.hp=e[2]; break; }
     case 'cube': addCube(e[1],e[2],e[3]); break;
     case 'cubeGone': { const c=cubes.find(c=>c.id===e[1]); if (c){ tone(700,1400,.2,.08*loud(c.mesh.position),'triangle'); removeCube(c); } break; }
     case 'pack': { const p=pickups[e[1]]; if (p){ if (!e[2]) tone(500,1000,.25,.09*loud(p.mesh.position),'sine'); p.mesh.visible=!!e[2]; } break; }
